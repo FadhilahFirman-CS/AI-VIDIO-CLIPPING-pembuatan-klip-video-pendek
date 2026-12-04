@@ -1,0 +1,12 @@
+﻿Cara menjalankan Clipper dengan subtitle otomatis (PowerShell):
+
+1. Pindah ke folder proyek:
+cd D:\PORTOFOLIO\CLIPPER
+
+2. Pasang dependensi:
+& "$env:LOCALAPPDATA\Programs\Python\Python313\python.exe" -m pip install -r requirements.txt
+
+3. Jalankan Clipper:
+& "$env:LOCALAPPDATA\Programs\Python\Python313\python.exe" app.py
+
+Jangan ketik tanda $ di depan perintah. Buka http://127.0.0.1:5000 di browser setelah server berjalan.
