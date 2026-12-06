@@ -1,0 +1,19 @@
+# Python virtual environments
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+
+# Environment variables
+.env
+.env.*
+
+# Generated application output
+uploads/
+web_outputs/
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/
