@@ -9,6 +9,7 @@ import shutil
 import time
 import json
 import zipfile
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -24,13 +25,28 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 app = Flask(__name__)
-app.config["ASSET_VERSION"] = "21"
+app.config["ASSET_VERSION"] = "32"
 app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024 * 1024
 MAX_ACTIVE_JOBS = 2
 JOB_RETENTION_SECONDS = 60 * 60 * 6
 jobs = {}
 jobs_lock = threading.RLock()
 job_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="clip-job")
+DB_PATH = ROOT / "clipper.db"
+
+
+def db_connect():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    with db_connect() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, title TEXT NOT NULL, job_id TEXT NOT NULL, created_at REAL NOT NULL, favorite INTEGER NOT NULL DEFAULT 0, custom_hashtags TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT 'tiktok')")
+
+
+init_db()
 
 
 @app.errorhandler(413)
@@ -95,7 +111,13 @@ def run_job(job_id, source, options):
                "--clips", str(options.get("clips", 4)),
                "--target", str(options.get("target", 25)), "--intensity", options.get("intensity", "balanced"),
                "--resolution", str(options.get("resolution", 1080)),
-               "--titles", "--manifest", str(manifest_path)]
+               "--titles", "--manifest", str(manifest_path), "--focus", ",".join(options.get("focus", []))]
+        if options.get("vertical"):
+            cmd += ["--face-mode", options.get("face_mode", "auto"),
+                    "--face-strategy", options.get("face_strategy", "active"),
+                    "--face-index", str(options.get("face_index", 1))]
+            if not options.get("face_tracking"):
+                cmd.append("--no-face-track")
         if options.get("vertical"):
             cmd.append("--vertical")
         if options.get("smart_highlights"):
@@ -131,7 +153,11 @@ def run_job(job_id, source, options):
         update_job(job_id, status="done", stage="done", progress=100, progress_label="Selesai",
                    progress_detail="Semua klip siap ditinjau dan diunduh", outputs=[f.name for f in files],
                    clips=metadata.get("clips", []), source=metadata.get("source", "Video"),
-                   package=package_path.name)
+                   package=package_path.name, options=options)
+        with db_connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO projects(id,title,job_id,created_at,custom_hashtags,platform) VALUES(?,?,?,?,?,?)",
+                         (job_id, metadata.get("source", "Proyek baru"), job_id, time.time(),
+                          options.get("hashtags", ""), options.get("platform", "tiktok")))
     except Exception as exc:
         app.logger.error("Clip job %s failed: %s", job_id, exc)
         shutil.rmtree(OUTPUT_DIR / job_id, ignore_errors=True)
@@ -139,7 +165,9 @@ def run_job(job_id, source, options):
         dependency_missing = any(token in message for token in (
             "No module named 'faster_whisper'", 'No module named "faster_whisper"',
             "No module named 'numpy'", 'No module named "numpy"',
-            "No module named 'yt_dlp'", 'No module named "yt_dlp"'
+            "No module named 'yt_dlp'", 'No module named "yt_dlp"',
+            "No module named 'mediapipe'", 'No module named "mediapipe"',
+            "No module named 'cv2'", 'No module named "cv2"'
         ))
         if dependency_missing:
             python_exe = sys.executable.replace('"', '')
@@ -205,7 +233,94 @@ def download_and_run(job_id, url, options):
 
 @app.get("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", ai_configured=bool(os.environ.get("OPENAI_API_KEY") or os.environ.get("OPENAI_BASE_URL")))
+
+
+@app.get("/api/projects")
+def projects():
+    with db_connect() as conn:
+        rows = conn.execute("SELECT * FROM projects ORDER BY created_at DESC").fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        with jobs_lock:
+            job = jobs.get(item["job_id"], {})
+        item["status"] = job.get("status", "expired")
+        item["clips"] = len(job.get("outputs", []))
+        result.append(item)
+    return jsonify(result)
+
+
+@app.post("/api/face-preview")
+def face_preview():
+    video = request.files.get("video")
+    if not video or not video.filename:
+        return jsonify(error="Pilih video terlebih dahulu untuk preview tracking."), 400
+    video_path = UPLOAD_DIR / f"preview_{uuid.uuid4().hex}{Path(video.filename).suffix.lower()}"
+    try:
+        video.save(video_path)
+        from cliper import detect_face_trajectory, probe_duration, render_single
+        duration = min(20.0, probe_duration(str(video_path)))
+        trajectory, info = detect_face_trajectory(str(video_path), 0, duration, 0, 1080,
+            request.form.get("face_mode", "auto"), request.form.get("face_strategy", "active"),
+            request.form.get("face_strategy") == "keep_all", None,
+            int(request.form.get("face_index", 1)))
+        preview_path = UPLOAD_DIR / f"preview_{uuid.uuid4().hex}.mp4"
+        render_single(str(video_path), 0, duration, str(preview_path), True, False, 0,
+                      resolution=1080, threads=2, face_trajectory=trajectory or None)
+        preview_id = preview_path.name
+        response = jsonify(duration=duration, trajectory=trajectory, info=info, preview_url=f"/api/face-preview/render/{preview_id}")
+        return response
+    except Exception as exc:
+        return jsonify(error=str(exc)), 400
+    finally:
+        video_path.unlink(missing_ok=True)
+
+
+@app.get("/api/face-preview/render/<preview_name>")
+def face_preview_render(preview_name):
+    if not re.fullmatch(r"preview_[0-9a-f]{32}\.mp4", preview_name):
+        return jsonify(error="Preview tidak ditemukan."), 404
+    path = UPLOAD_DIR / preview_name
+    if not path.is_file():
+        return jsonify(error="Preview sudah kedaluwarsa."), 404
+    response = send_from_directory(UPLOAD_DIR, preview_name, mimetype="video/mp4", conditional=True)
+    response.call_on_close(lambda: path.unlink(missing_ok=True))
+    return response
+
+
+@app.patch("/api/projects/<project_id>")
+def update_project(project_id):
+    payload = request.get_json(silent=True) or {}
+    with db_connect() as conn:
+        row = conn.execute("SELECT id FROM projects WHERE id=?", (project_id,)).fetchone()
+        if not row:
+            return jsonify(error="Proyek tidak ditemukan."), 404
+        if "favorite" in payload:
+            conn.execute("UPDATE projects SET favorite=? WHERE id=?", (int(bool(payload["favorite"])), project_id))
+        if "title" in payload:
+            title = str(payload["title"]).strip()[:120]
+            if title:
+                conn.execute("UPDATE projects SET title=? WHERE id=?", (title, project_id))
+    return jsonify(ok=True)
+
+
+@app.delete("/api/projects/<project_id>")
+def delete_project(project_id):
+    if not re.fullmatch(r"[0-9a-f]{32}", project_id):
+        return jsonify(error="Proyek tidak ditemukan."), 404
+    with jobs_lock:
+        job = jobs.get(project_id)
+        if job and job.get("status") in {"queued", "downloading", "processing"}:
+            return jsonify(error="Proyek sedang diproses dan belum dapat dihapus."), 409
+    with db_connect() as conn:
+        cursor = conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
+        if cursor.rowcount == 0:
+            return jsonify(error="Proyek tidak ditemukan."), 404
+    with jobs_lock:
+        jobs.pop(project_id, None)
+    shutil.rmtree(OUTPUT_DIR / project_id, ignore_errors=True)
+    return jsonify(ok=True)
 
 
 @app.get("/favicon.ico")
@@ -244,23 +359,38 @@ def create_clip():
                "intensity": intensity,
                "resolution": resolution,
                "vertical": request.form.get("format", "landscape") == "vertical",
-               "smart_highlights": request.form.get("smart_highlights") == "on",
+               "smart_highlights": request.form.get("smart_highlights") == "on" or request.form.get("subtitles") == "on",
                "subtitles": request.form.get("subtitles") == "on",
                "subtitle_theme": request.form.get("subtitle_theme", "pop")
-               if request.form.get("subtitle_theme", "pop") in {"pop", "clean", "neon"} else "pop"}
+               if request.form.get("subtitle_theme", "pop") in {"pop", "clean", "neon"} else "pop",
+               "focus": [x for x in request.form.getlist("focus") if x in {"viral_hook", "educational", "inspirational", "positive_message", "interesting_insight", "storytelling", "problem_solution", "debate", "entertainment"}],
+               "hashtags": " ".join(dict.fromkeys(re.findall(r"#[\w]+", request.form.get("hashtags", ""))))[:1000],
+               "platform": request.form.get("platform", "tiktok") if request.form.get("platform") in {"instagram", "tiktok", "youtube", "facebook"} else "tiktok"}
+    options.update({
+        "face_tracking": request.form.get("face_tracking") == "on",
+        "face_mode": request.form.get("face_mode", "auto") if request.form.get("face_mode") in {"auto", "single", "multi"} else "auto",
+        "face_strategy": request.form.get("face_strategy", "active") if request.form.get("face_strategy") in {"active", "keep_all", "switch"} else "active",
+        "face_index": max(1, min(8, int(request.form.get("face_index", 1) or 1))),
+    })
+    if options["vertical"] and options["face_tracking"]:
+        try:
+            from cliper import validate_face_tracking
+            validate_face_tracking()
+        except Exception as exc:
+            return jsonify(error=str(exc)), 503
     job_id = uuid.uuid4().hex
     source = None
     try:
         with jobs_lock:
             now = time.time()
             for old_id, old_job in list(jobs.items()):
-                if old_job.get("status") in {"done", "error"} and now - old_job.get("updated_at", now) > JOB_RETENTION_SECONDS:
+                if old_job.get("status") == "error" and now - old_job.get("updated_at", now) > JOB_RETENTION_SECONDS:
                     jobs.pop(old_id, None)
             active_count = sum(job["status"] in {"queued", "downloading", "processing"} for job in jobs.values())
             if active_count >= MAX_ACTIVE_JOBS:
                 return jsonify(error="Antrean clipping sedang penuh. Tunggu satu proses selesai lalu coba lagi."), 429
             jobs[job_id] = {"status": "queued", "stage": "queued", "outputs": [], "error": None,
-                            "updated_at": now}
+                            "updated_at": now, "options": options}
         if uploaded:
             source = UPLOAD_DIR / f"{job_id}_{safe_name(uploaded.filename)}"
             uploaded.save(source)
@@ -301,6 +431,7 @@ def job_status(job_id):
         except (json.JSONDecodeError, TypeError):
             pass
     result["urls"] = [f"/outputs/{job_id}/{name}" for name in result.get("outputs", [])]
+    result["options"] = result.get("options", {})
     if result.get("package"):
         result["package_url"] = f"/outputs/{job_id}/{result['package']}"
     return jsonify(result)

@@ -5,21 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#100d18">
   <meta name="description" content="Temukan momen paling menarik, insightful, kontroversial, dan relatable dari video panjang.">
-  <title>Clipper Studio — Temukan highlight terbaik</title>
+  <title>Clipper Studio - Temukan highlight terbaik</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v={{ config['ASSET_VERSION'] }}">
+  <link rel="stylesheet" href="/static/style.css?v=32">
   <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js" defer></script>
 </head>
 <body>
   <main class="shell">
+    <div class="app-main" id="top">
     <nav class="topbar" aria-label="Navigasi utama">
       <a class="brand" href="/" aria-label="Clipper Studio, halaman utama">
-        <span class="brand-mark" aria-hidden="true">✦</span>
+        <span class="brand-mark" aria-hidden="true"></span>
         <span>Clipper<span class="muted">.studio</span></span>
       </a>
-      <span class="status-dot"><span aria-hidden="true">●</span> Workspace siap</span>
+      <div class="main-nav"><a class="active" href="#clipForm">AI Clipper</a><a href="#projectHistory">Projects</a><a href="#results">Clips</a></div>
+      <span class="status-dot"><span aria-hidden="true"></span> Workspace siap</span>
     </nav>
 
     <header class="hero">
@@ -36,12 +38,12 @@
         </div>
 
         <div class="tabs" role="tablist" aria-label="Pilih sumber video">
-          <button class="tab active" id="fileTab" type="button" data-tab="file" role="tab" aria-selected="true">↥ Upload file</button>
-          <button class="tab" id="urlTab" type="button" data-tab="url" role="tab" aria-selected="false">↗ Link YouTube</button>
+          <button class="tab active" id="fileTab" type="button" data-tab="file" role="tab" aria-selected="true">Upload file</button>
+          <button class="tab" id="urlTab" type="button" data-tab="url" role="tab" aria-selected="false">Link YouTube</button>
         </div>
 
         <div class="time-note" id="timeNote" aria-live="polite">
-          <span class="time-icon" aria-hidden="true">✦</span>
+          <span class="time-icon" aria-hidden="true"></span>
           <span><strong id="timeEstimateTitle">Estimasi proses: sekitar 5 menit</strong><small id="timeEstimateDetail">Video dari perangkat langsung diproses.</small></span>
         </div>
 
@@ -49,90 +51,85 @@
           <input type="hidden" name="source_type" id="sourceType" value="file">
           <label class="dropzone" id="dropzone" for="videoFile">
             <input type="file" name="video" id="videoFile" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-msvideo,.mp4,.mov,.mkv,.webm,.avi,.m4v" required>
-            <span class="upload-icon" aria-hidden="true">↑</span>
+            <span class="upload-icon" aria-hidden="true"></span>
             <strong id="fileLabel">Tarik video ke sini</strong>
-            <small>atau klik untuk memilih · MP4, MOV, MKV, WebM, AVI, M4V · Maks. 2 GB</small>
+            <small>atau klik untuk memilih | MP4, MOV, MKV, WebM, AVI, M4V | Maks. 2 GB</small>
           </label>
           <div class="urlbox hidden" id="urlBox">
-            <span aria-hidden="true">↗</span>
+            <span aria-hidden="true">Link</span>
             <input type="url" name="url" id="youtubeUrl" placeholder="https://youtube.com/watch?v=..." autocomplete="url">
           </div>
 
           <details class="advanced-settings" id="advancedSettings">
-            <summary><span><strong>Pengaturan lanjutan</strong><small>Format, analisis, dan subtitle</small></span><span class="summary-action"><i>Buka</i><b aria-hidden="true">⌄</b></span></summary>
-            <div class="advanced-content">
-          <section class="feature-card" aria-labelledby="clipSettingsTitle">
-            <div class="feature-title"><span class="feature-icon">01</span><div><h3 id="clipSettingsTitle">Pengaturan highlight</h3><p>Atur jumlah hasil dan panjang tiap video.</p></div></div>
-          <div class="options">
-            <label class="select-field">Jumlah highlight
-              <select class="visual-select" name="clips">
-                <option value="4" selected>4 klip</option>
-                <option value="5">5 klip</option><option value="6">6 klip</option>
-                <option value="7">7 klip</option><option value="8">8 klip</option>
-                <option value="9">9 klip</option><option value="10">10 klip</option>
-                <option value="11">11 klip</option><option value="12">12 klip</option>
-                <option value="13">13 klip</option><option value="14">14 klip</option>
-                <option value="15">15 klip</option>
-              </select>
-            </label>
-            <label class="select-field">Durasi setiap klip
-              <select class="visual-select" name="target">
-                <option value="15">15 detik</option><option value="30" selected>30 detik</option>
-                <option value="45">45 detik</option><option value="60">60 detik</option>
-                <option value="75">75 detik</option><option value="90">90 detik</option>
-              </select>
-            </label>
-          </div>
-          </section>
-
-          <fieldset class="format-picker feature-card">
-            <legend>Tujuan publikasi</legend>
-            <div class="format-options">
-              <label><input type="radio" name="format" value="landscape" checked><span>YouTube <small>Landscape · 16:9</small></span></label>
-              <label><input type="radio" name="format" value="vertical"><span>Reels / TikTok / Shorts <small>Vertikal · 9:16</small></span></label>
-            </div>
-            <label class="select-row select-field">Resolusi ekspor
-              <select class="visual-select" name="resolution" id="resolutionSelect"><option value="720">720p · lebih ringan dan cepat</option><option value="1080" selected>1080p · kualitas tinggi</option></select>
-            </label>
-          </fieldset>
-
-          <section class="feature-card" aria-labelledby="highlightFeatureTitle">
-          <div class="feature-title"><span class="feature-icon">02</span><div><h3 id="highlightFeatureTitle">Mesin pemilihan momen</h3><p>Analisis lokal mencari bagian yang padat dan menarik.</p></div></div>
-          <div class="highlight-note">
-            <span class="highlight-spark" aria-hidden="true">✳</span>
-            <span><strong>Audio dan scene aktif</strong><small>Transkrip opsional melalui checklist.</small></span>
-          </div>
-          <label class="check-row"><input type="checkbox" name="smart_highlights" value="on"><span><strong>Pakai analisis transkrip</strong><small>Whisper lokal membantu memilih momen dari isi ucapan. Proses lebih lama.</small></span></label>
-          <label class="select-row select-field">Gaya pemilihan momen
-            <select class="visual-select" name="intensity" id="intensitySelect"><option value="balanced">Seimbang · variasi momen dan percakapan</option><option value="viral">Dinamis · utamakan perubahan dan puncak energi</option><option value="story">Cerita · pilih bagian lebih tersebar dan kontekstual</option></select>
-          </label>
-          </section>
-
-          <section class="feature-card subtitle-card" aria-labelledby="subtitleFeatureTitle">
-          <div class="feature-title"><span class="feature-icon">03</span><div><h3 id="subtitleFeatureTitle">Subtitle otomatis</h3><p>Tentukan apakah teks ditanam ke video.</p></div></div>
-          <label class="check-row subtitle-switch"><input type="checkbox" name="subtitles" id="subtitlesToggle" checked><span><strong>Tambahkan subtitle karaoke</strong><small id="subtitleHelp">Centang untuk menanam subtitle. Pilih salah satu tema.</small></span></label>
-          <div class="subtitle-off-note hidden" id="subtitleOffNote">Subtitle dinonaktifkan; video diekspor tanpa teks.</div>
-          <fieldset class="theme-picker" id="themePicker">
-            <legend>Tema subtitle</legend>
-            <div class="theme-options">
-              <label class="theme-option selected"><input type="radio" name="subtitle_theme" value="pop" checked>
-                <span class="theme-preview theme-pop"><b>INI</b> KATANYA</span><strong>Pop Kuning</strong><small>Tebal · outline hitam</small>
+            <summary><span><strong>Pengaturan lanjutan</strong><small>Format, analisis, dan subtitle</small></span><span class="summary-action"><i>Buka</i><b aria-hidden="true"></b></span></summary>
+          <div class="advanced-content">
+            <section class="feature-card" aria-labelledby="clipSettingsTitle">
+              <div class="feature-title"><span class="feature-icon">01</span><div><h3 id="clipSettingsTitle">Pengaturan highlight</h3><p>Atur jumlah hasil dan panjang tiap video.</p></div></div>
+              <div class="options">
+                <label class="select-field">Jumlah highlight
+                  <select name="clips">
+                    <option value="4" selected>4 klip</option><option value="5">5 klip</option><option value="6">6 klip</option><option value="7">7 klip</option><option value="8">8 klip</option><option value="9">9 klip</option><option value="10">10 klip</option><option value="11">11 klip</option><option value="12">12 klip</option><option value="13">13 klip</option><option value="14">14 klip</option><option value="15">15 klip</option>
+                  </select>
+                </label>
+                <label class="select-field">Durasi setiap klip
+                  <select name="target"><option value="15">15 detik</option><option value="30" selected>30 detik</option><option value="45">45 detik</option><option value="60">60 detik</option><option value="75">75 detik</option><option value="90">90 detik</option></select>
+                </label>
+              </div>
+            </section>
+            <fieldset class="format-picker feature-card">
+              <legend>Tujuan publikasi</legend>
+              <div class="format-options">
+                <label><input type="radio" name="format" value="landscape" checked><span>YouTube <small>Landscape · 16:9</small></span></label>
+                <label><input type="radio" name="format" value="vertical"><span>Reels / TikTok / Shorts <small>Vertikal · 9:16</small></span></label>
+              </div>
+              <label class="select-row select-field">Resolusi ekspor
+                <select name="resolution" id="resolutionSelect"><option value="720">720p · lebih ringan dan cepat</option><option value="1080" selected>1080p · kualitas tinggi</option></select>
               </label>
-              <label class="theme-option"><input type="radio" name="subtitle_theme" value="clean">
-                <span class="theme-preview theme-clean"><b>INI</b> KATANYA</span><strong>Clean</strong><small>Minimal · putih elegan</small>
+            </fieldset>
+            <section class="feature-card face-tracking-card" aria-labelledby="faceTrackingTitle">
+              <div class="feature-title"><span class="feature-icon">FT</span><div><h3 id="faceTrackingTitle">AI Face Tracking</h3><p>Framing portrait mengikuti wajah sepanjang klip.</p></div></div>
+              <label class="check-row"><input type="checkbox" name="face_tracking" checked><span><strong>Aktifkan tracking untuk video portrait</strong><small>Trajectory crop diterapkan saat render video.</small></span></label>
+              <label class="select-row">Mode wajah<select name="face_mode"><option value="auto">Auto Detect</option><option value="single">Single Face</option><option value="multi">Multi Face</option></select></label>
+              <label class="select-row">Target wajah untuk Single Face<select name="face_index"><option value="1">Wajah dominan (1)</option><option value="2">Wajah 2</option><option value="3">Wajah 3</option><option value="4">Wajah 4</option></select></label>
+              <label class="select-row">Strategi multi-face<select name="face_strategy"><option value="active">Otomatis: grup lalu pembicara aktif</option><option value="keep_all">Keep all faces visible</option><option value="switch">Smart camera switching</option></select></label>
+              <button type="button" class="small-button" id="previewTracking">Preview tracking sebelum render</button>
+              <div id="trackingPreview" class="tracking-preview-box hidden" role="status"></div>
+              <small class="tracking-note">MediaPipe Face Landmarker dan OpenCV berjalan lokal. Model dikelola backend dan divalidasi otomatis; FFmpeg memakai trajectory yang sama untuk ekspor.</small>
+            </section>
+            <section class="feature-card" aria-labelledby="highlightFeatureTitle">
+              <div class="feature-title"><span class="feature-icon">02</span><div><h3 id="highlightFeatureTitle">Mesin pemilihan momen</h3><p>Analisis lokal mencari bagian yang padat dan menarik.</p></div></div>
+              <div class="highlight-note"><span class="highlight-spark" aria-hidden="true">✳</span><span><strong>Audio dan scene aktif</strong><small>Transkrip lokal melalui Whisper.</small></span></div>
+              <label class="check-row"><input type="checkbox" name="smart_highlights" value="on" checked><span><strong>Pakai analisis transkrip</strong><small>Whisper lokal membantu memilih momen dari isi ucapan. Proses lebih lama.</small></span></label>
+              <label class="select-row select-field">Gaya pemilihan momen
+                <select name="intensity" id="intensitySelect"><option value="balanced">Seimbang · variasi momen dan percakapan</option><option value="viral">Dinamis · utamakan perubahan dan puncak energi</option><option value="story">Cerita · pilih bagian lebih tersebar dan kontekstual</option></select>
               </label>
-              <label class="theme-option"><input type="radio" name="subtitle_theme" value="neon">
-                <span class="theme-preview theme-neon"><b>INI</b> KATANYA</span><strong>Neon</strong><small>Kontras · lime modern</small>
-              </label>
-            </div>
-          </fieldset>
-          </section>
-
+            </section>
+            <section class="feature-card subtitle-card" aria-labelledby="subtitleFeatureTitle">
+              <div class="feature-title"><span class="feature-icon">03</span><div><h3 id="subtitleFeatureTitle">Subtitle otomatis</h3><p>Tentukan apakah teks ditanam ke video.</p></div></div>
+              <label class="check-row subtitle-switch"><input type="checkbox" name="subtitles" id="subtitlesToggle" checked><span><strong>Tambahkan subtitle karaoke</strong><small id="subtitleHelp">Centang untuk menanam subtitle. Pilih salah satu tema.</small></span></label>
+              <div class="subtitle-off-note hidden" id="subtitleOffNote">Subtitle dinonaktifkan; video diekspor tanpa teks.</div>
+              <fieldset class="theme-picker" id="themePicker">
+                <legend>Tema subtitle</legend>
+                <div class="theme-options">
+                  <label class="theme-option selected"><input type="radio" name="subtitle_theme" value="pop" checked><span class="theme-preview theme-pop"><b>INI</b> KATANYA</span><strong>Pop Kuning</strong><small>Tebal · outline hitam</small></label>
+                  <label class="theme-option"><input type="radio" name="subtitle_theme" value="clean"><span class="theme-preview theme-clean"><b>INI</b> KATANYA</span><strong>Clean</strong><small>Minimal · putih elegan</small></label>
+                  <label class="theme-option"><input type="radio" name="subtitle_theme" value="neon"><span class="theme-preview theme-neon"><b>INI</b> KATANYA</span><strong>Neon</strong><small>Kontras · lime modern</small></label>
+                </div>
+              </fieldset>
+            </section>
+            <section class="feature-card focus-card" aria-labelledby="focusTitle">
+              <div class="feature-title"><span class="feature-icon">AI</span><div><h3 id="focusTitle">Fokus konten</h3><p>Pilih tema untuk membantu ranking transkrip.</p></div></div>
+              <div class="focus-options">
+                <label><input type="checkbox" name="focus" value="viral_hook" checked> Viral hook</label><label><input type="checkbox" name="focus" value="educational" checked> Edukatif</label><label><input type="checkbox" name="focus" value="inspirational" checked> Inspiratif</label><label><input type="checkbox" name="focus" value="positive_message" checked> Pesan positif</label><label><input type="checkbox" name="focus" value="interesting_insight" checked> Insight menarik</label><label><input type="checkbox" name="focus" value="storytelling" checked> Storytelling</label><label><input type="checkbox" name="focus" value="problem_solution" checked> Masalah & solusi</label><label><input type="checkbox" name="focus" value="debate" checked> Diskusi</label><label><input type="checkbox" name="focus" value="entertainment" checked> Hiburan</label>
+              </div>
+              <label class="select-row">Hashtag khusus<input class="text-input" name="hashtags" placeholder="#edukasi #motivasi #podcast"></label>
+              <label class="select-row">Platform caption<select name="platform"><option value="tiktok">TikTok</option><option value="instagram">Instagram Reels</option><option value="youtube">YouTube Shorts</option><option value="facebook">Facebook Reels</option></select></label>
+            </section>
           </div>
-          </details>
-          <button class="primary" type="submit" id="submitBtn">Buat klip <span aria-hidden="true">→</span></button>
+          <button class="primary" type="submit" id="submitBtn">Buat klip <span aria-hidden="true"></span></button>
         </form>
         <div class="error hidden" id="errorBox" role="alert"></div>
+        <div id="aiStatus" class="ai-status {{ 'configured' if ai_configured else 'local' }}" role="status"><span class="ai-status-dot" aria-hidden="true"></span><span><strong>{{ 'AI lokal aktif' if not ai_configured else 'AI provider terdeteksi' }}</strong><small>{{ 'Whisper membuat transkrip; hook dan caption diekstrak dari teks lokal.' if not ai_configured else 'Provider terdeteksi. Analisis saat ini masih menggunakan pipeline lokal.' }}</small></span></div>
       </section>
 
       <section class="panel result-panel" aria-labelledby="resultTitle">
@@ -141,7 +138,7 @@
           <span class="pill" id="resultPill" aria-live="polite">MENUNGGU VIDEO</span>
         </div>
         <div class="empty" id="emptyState">
-          <div class="empty-icon" aria-hidden="true">◌</div>
+          <div class="empty-icon" aria-hidden="true"></div>
           <h3>Momen pilihanmu tampil di sini</h3>
           <p>Setiap klip dipilih dari sinyal percakapan dan perubahan visual, lalu siap ditinjau dan diunduh.</p>
         </div>
@@ -151,21 +148,22 @@
           <div class="progress-meta"><span id="progressStage">Menunggu proses</span><strong id="progressPercent">0%</strong></div>
           <div class="progress-track" role="progressbar" aria-label="Kemajuan clipping" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressBar"><span id="progressFill"></span></div>
           <small class="progress-caption" id="progressCaption">Persentase mengikuti tahap proses yang sudah selesai.</small>
-          <p id="progressText">Menganalisis scene dan audio…</p>
+          <p id="progressText">Menganalisis scene dan audio...</p>
         </div>
         <div class="result-toolbar hidden" id="resultToolbar">
           <div><strong id="resultSummary">Klip siap ditinjau</strong><small>Pratinjau, cek momen, lalu unduh satuan atau sekaligus.</small></div>
-          <a class="download-all" id="downloadAll" href="#" download>Unduh semua <span aria-hidden="true">↓</span></a>
+          <a class="download-all" id="downloadAll" href="#" download>Unduh semua <span aria-hidden="true">?</span></a>
         </div>
         <div class="results hidden" id="results"></div>
+        <section class="project-history" id="projectHistory"><div class="panel-head"><div><span class="step">03</span><h2>Proyek terbaru</h2></div><button class="small-button" id="refreshProjects" type="button">Muat ulang</button></div><div id="projectList" class="project-list"><p class="muted-copy">Memuat riwayat proyek...</p></div></section>
       </section>
     </section>
 
-    <footer><span>Clipper Studio <span class="footer-mark">✳</span></span><span>Analisis lokal · kamu tetap kurator terakhir</span></footer>
+    <footer><span>Clipper Studio <span class="footer-mark" aria-hidden="true">*</span></span><span>Analisis lokal | kamu tetap kurator terakhir</span></footer>
+    </div>
   </main>
-  <script src="{{ url_for('static', filename='app.js') }}?v={{ config['ASSET_VERSION'] }}" defer></script>
-  <script src="{{ url_for('static', filename='motion.js') }}?v={{ config['ASSET_VERSION'] }}" defer></script>
-  <script src="{{ url_for('static', filename='select-ui.js') }}?v={{ config['ASSET_VERSION'] }}" defer></script>
+  <script src="/static/app.js?v=32" defer></script>
+  <script src="/static/motion.js?v=31" defer></script>
 </body>
 </html>
 

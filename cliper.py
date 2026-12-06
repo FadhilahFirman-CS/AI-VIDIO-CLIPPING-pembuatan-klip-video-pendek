@@ -14,7 +14,7 @@ Cara kerja (skor per jendela waktu):
 Segmen skor tertinggi dipilih, dibatasi total durasi target, lalu
 dipilih sesuai skor, lalu diberi fade audio singkat pada awal dan akhir.
 
-Kebutuhan: ffmpeg, ffprobe, Python 3.13, numpy, faster-whisper
+Kebutuhan: ffmpeg, ffprobe, Python 3.12, numpy, OpenCV, MediaPipe, faster-whisper
 
 Contoh:
   python cliper.py input.mp4 -o hasil --subtitles         # 4 video dengan subtitle
@@ -30,11 +30,14 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.request
 import time
 import queue
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import wave
 import threading
+import csv
+from pathlib import Path
 
 import numpy as np
 
@@ -317,6 +320,33 @@ def transcript_features(segments, n_win, win):
     return 0.50 * norm(words) + 0.50 * norm(signals)
 
 
+def focus_features(segments, n_win, win, focus):
+    """Lightweight language cue score, explicitly distinct from semantic LLM analysis."""
+    cue_map = {
+        "educational": ("caranya", "langkah", "belajar", "artinya", "contoh", "because", "how to", "means"),
+        "inspirational": ("berhasil", "jangan menyerah", "berjuang", "percaya", "mimpi", "you can", "keep going"),
+        "positive_message": ("terima kasih", "membantu", "baik", "peduli", "bersyukur", "kindness", "help others"),
+        "interesting_insight": ("ternyata", "faktanya", "sebenarnya", "uniknya", "kuncinya", "turns out", "the key"),
+        "storytelling": ("waktu itu", "suatu hari", "pernah", "kemudian", "akhirnya", "one day", "then i"),
+        "problem_solution": ("masalah", "solusinya", "cara mengatasi", "menghadapi", "problem", "solution"),
+        "debate": ("setuju", "tidak setuju", "menurut saya", "argumen", "however", "disagree"),
+        "entertainment": ("lucu", "tertawa", "kocak", "seru", "funny", "laugh"),
+        "viral_hook": ("kenapa", "bagaimana", "bayangkan", "jangan", "rahasia", "why", "what if"),
+    }
+    phrases = tuple(phrase for category in focus for phrase in cue_map.get(category, ()))
+    result = np.zeros(n_win)
+    for segment in segments:
+        text = segment.text.lower()
+        hits = sum(1 for phrase in phrases if phrase in text)
+        signal = min(1.0, hits * 0.3 + (0.25 if "?" in text else 0))
+        start = int(float(segment.start) // win)
+        end = int(min(float(segment.end), n_win * win - 1e-3) // win)
+        for idx in range(start, end + 1):
+            if 0 <= idx < n_win:
+                result[idx] += signal / max(1, end - start + 1)
+    return norm(result)
+
+
 def ass_time(seconds):
     centiseconds = max(0, round(seconds * 100))
     hours, remainder = divmod(centiseconds, 360000)
@@ -383,6 +413,181 @@ def ass_filter(path):
     return os.path.abspath(path).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
 
 
+FACE_MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
+FACE_MODEL_PATH = Path(__file__).resolve().parent / "models" / "face_landmarker.task"
+
+
+def ensure_face_model():
+    """Keep the official MediaPipe task model in the backend cache, never in user uploads."""
+    FACE_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if not FACE_MODEL_PATH.exists() or FACE_MODEL_PATH.stat().st_size < 1_000_000:
+        temporary = FACE_MODEL_PATH.with_suffix(".task.part")
+        try:
+            urllib.request.urlretrieve(FACE_MODEL_URL, temporary)
+            if temporary.stat().st_size < 1_000_000:
+                raise RuntimeError("Model MediaPipe yang diunduh tidak lengkap.")
+            temporary.replace(FACE_MODEL_PATH)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return str(FACE_MODEL_PATH)
+
+
+def validate_face_tracking():
+    """Download if needed and instantiate the local model to validate runtime before processing."""
+    try:
+        import mediapipe as mp
+        model_path = ensure_face_model()
+        options = mp.tasks.vision.FaceLandmarkerOptions(
+            base_options=mp.tasks.BaseOptions(model_asset_path=model_path),
+            running_mode=mp.tasks.vision.RunningMode.VIDEO,
+            num_faces=8,
+            output_face_blendshapes=False,
+        )
+        landmarker = mp.tasks.vision.FaceLandmarker.create_from_options(options)
+        landmarker.close()
+    except Exception as exc:
+        raise RuntimeError(f"MediaPipe Face Landmarker belum siap: {exc}") from exc
+
+
+def detect_face_trajectory(path, start, end, width, height, mode="auto", strategy="active",
+                           keep_all=True, model_path=None, target_face=1, audio_energy=None):
+    """Detect faces with MediaPipe; smooth one shared trajectory used by preview and FFmpeg."""
+    try:
+        import cv2
+        import mediapipe as mp
+    except ImportError as exc:
+        raise RuntimeError("Face tracking membutuhkan MediaPipe dan OpenCV. Jalankan: python -m pip install -r requirements.txt") from exc
+    try:
+        model_path = model_path or ensure_face_model()
+        # Instantiate eagerly so invalid or incomplete cached assets fail before decoding.
+        options = mp.tasks.vision.FaceLandmarkerOptions(
+            base_options=mp.tasks.BaseOptions(model_asset_path=model_path),
+            running_mode=mp.tasks.vision.RunningMode.VIDEO, num_faces=8,
+            output_face_blendshapes=False)
+        landmarker_context = mp.tasks.vision.FaceLandmarker.create_from_options(options)
+    except Exception as exc:
+        raise RuntimeError(f"Model MediaPipe lokal gagal divalidasi: {exc}") from exc
+    capture = cv2.VideoCapture(path)
+    if not capture.isOpened():
+        landmarker_context.close()
+        raise RuntimeError("Video tidak dapat dibuka untuk face tracking.")
+    fps = capture.get(cv2.CAP_PROP_FPS) or 25.0
+    duration = max(0.1, end - start)
+    sample_step = max(1, round(fps / 4))
+    faces_by_time = []
+    frame_index = max(0, int(start * fps))
+    capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+    try:
+        with landmarker_context as landmarker:
+            last_timestamp = -1
+            while frame_index / fps < end:
+                ok, frame = capture.read()
+                if not ok:
+                    break
+                if frame_index % sample_step == 0:
+                    fh, fw = frame.shape[:2]
+                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    timestamp = max(last_timestamp + 1, round((frame_index / fps - start) * 1000))
+                    last_timestamp = timestamp
+                    result = landmarker.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), timestamp)
+                    boxes = []
+                    for landmarks in result.face_landmarks:
+                        xs, ys = [p.x * fw for p in landmarks], [p.y * fh for p in landmarks]
+                        left, right = max(0.0, min(xs)), min(float(fw), max(xs))
+                        top, bottom = max(0.0, min(ys)), min(float(fh), max(ys))
+                        if right <= left or bottom <= top:
+                            continue
+                        # Lip opening motion is an audiovisual speaker proxy, not diarization.
+                        mouth_open = math.hypot(landmarks[13].x - landmarks[14].x,
+                                                landmarks[13].y - landmarks[14].y)
+                        mouth_width = max(0.001, math.hypot(landmarks[78].x - landmarks[308].x,
+                                                            landmarks[78].y - landmarks[308].y))
+                        boxes.append({"x": (left + right) / 2, "y": (top + bottom) / 2,
+                                      "w": right - left, "h": bottom - top,
+                                      "mouth": mouth_open / mouth_width})
+                    faces_by_time.append((frame_index / fps - start, fw, fh, boxes))
+                frame_index += 1
+    finally:
+        capture.release()
+    detected = max((len(item[3]) for item in faces_by_time), default=0)
+    if not faces_by_time or not detected:
+        return [], {"mode": mode, "strategy": strategy, "faces_detected": 0, "fallback": "center_crop"}
+
+    source_w, source_h = faces_by_time[0][1], faces_by_time[0][2]
+    crop_w = min(source_w, max(2, round(source_h * 9 / 16)))
+    effective_mode = mode
+    if mode == "auto":
+        effective_mode = "single" if detected <= 1 else "multi"
+    centers, previous_face_x, previous_face_id = [], None, None
+    mouth_history, next_track = {}, 0
+    wide_group = False
+    for t, fw, fh, faces in faces_by_time:
+        if not faces:
+            centers.append((t, centers[-1][1] if centers else fw / 2))
+            continue
+        # Greedy nearest-center association gives each visible face a stable track ID.
+        available = set(mouth_history)
+        for face in faces:
+            candidate = min(available, key=lambda track: abs(mouth_history[track][0] - face["x"]), default=None)
+            if candidate is not None and abs(mouth_history[candidate][0] - face["x"]) < fw * 0.18:
+                face["track"] = candidate
+                available.remove(candidate)
+            else:
+                face["track"] = next_track
+                next_track += 1
+            prior = mouth_history.get(face["track"])
+            face["motion"] = abs(face["mouth"] - prior[1]) if prior else 0.0
+            mouth_history[face["track"]] = (face["x"], face["mouth"])
+        if effective_mode == "single":
+            if previous_face_id is None:
+                chosen = sorted(faces, key=lambda f: f["w"] * f["h"], reverse=True)[min(max(0, target_face - 1), len(faces) - 1)]
+            else:
+                chosen = min(faces, key=lambda f: abs(f["x"] - previous_face_x))
+            previous_face_id, previous_face_x = chosen["track"], chosen["x"]
+            center_x = chosen["x"]
+        elif strategy == "keep_all":
+            left = min(f["x"] - f["w"] * 0.65 for f in faces)
+            right = max(f["x"] + f["w"] * 0.65 for f in faces)
+            if right - left <= crop_w:
+                center_x = (left + right) / 2
+            else:
+                wide_group = True
+                chosen = max(faces, key=lambda f: (f["motion"] * 5 + f["w"] * f["h"]) *
+                             (1.0 + (float(audio_energy[min(len(audio_energy)-1, max(0, int(start+t)))]) if audio_energy is not None and len(audio_energy) else 0.0)))
+                center_x = chosen["x"]
+                previous_face_id = chosen["track"]
+        else:
+            if strategy == "switch" and previous_face_id is not None:
+                chosen = next((f for f in faces if f["track"] == previous_face_id), None)
+                if chosen is None:
+                    chosen = max(faces, key=lambda f: f["motion"] * 5 + f["w"] * f["h"])
+            else:
+                chosen = max(faces, key=lambda f: f["motion"] * 5 + f["w"] * f["h"])
+            previous_face_id = chosen["track"]
+            center_x = chosen["x"]
+        centers.append((t, center_x))
+    # Two-pass exponential smoothing removes sudden camera jumps while retaining movement.
+    smoothed, previous = [], centers[0][1]
+    for t, center in centers:
+        previous += (center - previous) * 0.22
+        smoothed.append((t, max(0, min(source_w - crop_w, round(previous - crop_w / 2)))))
+    for i in range(len(smoothed) - 2, -1, -1):
+        t, x = smoothed[i]
+        next_x = smoothed[i + 1][1]
+        smoothed[i] = (t, round(x * 0.8 + next_x * 0.2))
+    max_step = max(1, round(source_w * 0.045))
+    for i in range(1, len(smoothed)):
+        t, x = smoothed[i]
+        prior_x = smoothed[i - 1][1]
+        smoothed[i] = (t, max(prior_x - max_step, min(prior_x + max_step, x)))
+    if not smoothed or smoothed[0][0] > 0:
+        smoothed.insert(0, (0.0, smoothed[0][1] if smoothed else max(0, (source_w - crop_w) // 2)))
+    trajectory = [(round(t, 3), int(x), int(crop_w), int(source_h)) for t, x in smoothed]
+    return trajectory, {"mode": effective_mode, "strategy": strategy, "faces_detected": detected,
+                        "wide_group_switch": wide_group, "speaker_proxy": "mouth_motion",
+                        "crop_width": int(crop_w), "crop_height": int(source_h), "source_width": int(source_w)}
+
+
 # ------------------------------------------------------------- seleksi ----
 def pick_segments(score, win, seg_len, min_gap, count):
     """Pilih sejumlah segmen non-overlap dengan skor rata-rata tertinggi."""
@@ -409,30 +614,32 @@ def pick_segments(score, win, seg_len, min_gap, count):
 
 # ----------------------------------------------------------------- render ----
 def render_single(path, start, end, out, vertical, has_a, fade, title=None, subtitle=None,
-                  progress_callback=None, resolution=1080, threads=2):
+                  progress_callback=None, resolution=1080, threads=2, face_trajectory=None):
     """Render satu klip utuh (kontinu) dari start..end."""
     height = int(resolution)
     width = int(height * 16 / 9)
     vf = f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1"
     if vertical:
         vertical_width = int(height * 9 / 16)
-        vf = f"scale={vertical_width}:{height}:force_original_aspect_ratio=increase,crop={vertical_width}:{height},setsar=1"
+        if face_trajectory:
+            # Crop evaluates its coordinate expressions on each frame; omitting
+            # the optional eval flag keeps compatibility with older FFmpeg builds.
+            crop_width = face_trajectory[0][2]
+            crop_height = face_trajectory[0][3]
+            x_expression = str(face_trajectory[0][1])
+            for timestamp, x, _, _ in face_trajectory[1:]:
+                x_expression = f"if(gte(t\\,{timestamp:.3f})\\,{x}\\,{x_expression})"
+            vf = f"crop={crop_width}:{crop_height}:'{x_expression}':0,scale={vertical_width}:{height},setsar=1"
+        else:
+            vf = f"scale={vertical_width}:{height}:force_original_aspect_ratio=increase,crop={vertical_width}:{height},setsar=1"
     if subtitle:
         vf += f",subtitles='{ass_filter(subtitle)}'"
     dur = end - start
-    if not vertical and not subtitle:
-        cmd = ["ffmpeg", "-y", "-ss", f"{start:.3f}", "-i", path,
-               "-t", f"{dur:.3f}", "-map", "0:v:0"]
-        if has_a:
-            cmd += ["-map", "0:a?"]
-        cmd += ["-c", "copy", "-avoid_negative_ts", "make_zero"]
-        if title:
-            cmd += ["-metadata", f"title={title}"]
-        cmd += ["-movflags", "+faststart", out]
-        run_render(cmd, dur, progress_callback)
-        return
     cmd = ["ffmpeg", "-y", "-threads", str(threads), "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", path,
-           "-vf", vf]
+           "-map", "0:v:0"]
+    if has_a:
+        cmd += ["-map", "0:a:0?"]
+    cmd += ["-vf", vf]
     if has_a:
         cmd += ["-af", audio_fade_filter(dur, fade)]
     cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-pix_fmt", "yuv420p"]
@@ -440,7 +647,9 @@ def render_single(path, start, end, out, vertical, has_a, fade, title=None, subt
         cmd += ["-c:a", "aac", "-b:a", "160k"]
     if title:
         cmd += ["-metadata", f"title={title}"]
-    cmd += ["-movflags", "+faststart", out]
+    # MP4 extension alone does not guarantee a phone-compatible stream. Always
+    # encode the video/audio to broadly supported H.264/AAC for gallery and chat apps.
+    cmd += ["-movflags", "+faststart", "-f", "mp4", out]
     run_render(cmd, dur, progress_callback)
 
 
@@ -469,6 +678,13 @@ def main():
                     help="simpan metadata output untuk UI web")
     ap.add_argument("--titles", action="store_true",
                     help="simpan judul sumber sebagai metadata pada video output")
+    ap.add_argument("--focus", default="viral_hook,educational,inspirational,positive_message,interesting_insight,storytelling,problem_solution,debate,entertainment",
+                    help="kategori fokus analisis, dipisahkan koma")
+    ap.add_argument("--face-mode", choices=["auto", "single", "multi"], default="auto")
+    ap.add_argument("--face-strategy", choices=["active", "keep_all", "switch"], default="active")
+    ap.add_argument("--face-index", type=int, default=1)
+    ap.add_argument("--face-audio", default=None, help="file energi audio per detik untuk estimasi pembicara aktif")
+    ap.add_argument("--no-face-track", action="store_true")
     a = ap.parse_args()
     cpu_count = os.cpu_count() or 2
     render_workers = 1 if cpu_count < 4 else min(3, max(2, cpu_count // 4))
@@ -534,6 +750,9 @@ def main():
                     a.subtitles = False
                 print(f"[!] Analisis transkrip dilewati: {exc}")
         tr = transcript_features(transcript_segments, n_win, win) if (a.whisper and transcript_segments) else None
+        if tr is not None and transcript_segments and a.focus:
+            tr = 0.75 * tr + 0.25 * focus_features(transcript_segments, n_win, win,
+                                                   [item.strip() for item in a.focus.split(",")])
         if a.whisper or a.subtitles:
             write_progress(59, "Transkrip", "Analisis ucapan selesai")
 
@@ -561,6 +780,20 @@ def main():
 
     gap = a.gap * (0.7 if a.intensity == "viral" else 1.5 if a.intensity == "story" else 1.0)
     segs = pick_segments(selection_score, win, a.target, gap, count=a.clips)
+    # Align selected windows to spoken sentence boundaries where a transcript exists.
+    if transcript_segments:
+        aligned = []
+        for start, end in segs:
+            start_candidates = [float(seg.start) for seg in transcript_segments
+                                if float(seg.start) <= start and start - float(seg.start) <= 5]
+            end_candidates = [float(seg.end) for seg in transcript_segments
+                              if float(seg.end) >= end and float(seg.end) - end <= 5]
+            aligned_start = max(start_candidates) if start_candidates else start
+            aligned_end = min(end_candidates) if end_candidates else end
+            if aligned_end - aligned_start <= a.target * 1.35 and aligned_end > aligned_start:
+                start, end = aligned_start, aligned_end
+            aligned.append((max(0, start), min(dur, end)))
+        segs = aligned
     k = max(1, int(round(a.target / win)))
     segs.sort(key=lambda se: -selection_score[int(se[0] // win):int(se[0] // win) + k].mean())
 
@@ -587,6 +820,22 @@ def main():
         o = f"{base}_{n}.mp4"
         title = f"{source_title} - Clip {n}" if a.titles else None
         subtitle_path = None
+        face_path = None
+        face_trajectory = None
+        face_info = {"mode": "off"}
+
+        if a.vertical and not a.no_face_track:
+            face_trajectory, face_info = detect_face_trajectory(
+                a.input, s, e, 0, a.resolution, a.face_mode, a.face_strategy,
+                a.face_strategy == "keep_all", None, a.face_index, energy)
+            if face_trajectory:
+                face_path = os.path.join(os.path.dirname(o), f"trajectory_{n}.json")
+                with open(face_path, "w", encoding="utf-8") as trajectory_file:
+                    json.dump({"frames": face_trajectory, "info": face_info}, trajectory_file)
+
+        def render_with_subtitle(subtitle_file=None):
+            render_single(a.input, s, e, o, a.vertical, audio, a.fade, title, subtitle_file,
+                          report_render, a.resolution, ffmpeg_threads, face_trajectory)
 
         def report_render(fraction):
             overall = 66 + 28 * (((n - 1) + min(1.0, max(0.0, fraction))) / len(segs))
@@ -597,17 +846,19 @@ def main():
                 subtitle_path = os.path.join(subtitle_tmp, f"clip_{n}.ass")
                 if not write_karaoke_ass(transcript_words, s, e, subtitle_path, a.vertical, a.subtitle_theme):
                     subtitle_path = None
-                render_single(a.input, s, e, o, a.vertical, audio, a.fade, title, subtitle_path,
-                              report_render, a.resolution, ffmpeg_threads)
+                render_with_subtitle(subtitle_path)
         else:
-            render_single(a.input, s, e, o, a.vertical, audio, a.fade, title,
-                          progress_callback=report_render,
-                          resolution=a.resolution, threads=ffmpeg_threads)
+            render_with_subtitle()
 
         clip_score = float(np.mean(score[int(s // win):max(int(s // win) + 1, int(np.ceil(e / win)))]))
+        transcript = " ".join(seg.text.strip() for seg in (transcript_segments or [])
+                              if float(seg.end) > s and float(seg.start) < e).strip()
+        categories = [item.strip() for item in a.focus.split(",") if item.strip()]
         return o, {"file": os.path.basename(o), "start": round(s, 2), "end": round(e, 2),
                    "duration": round(e - s, 2), "score": round(max(0, min(1, clip_score)), 3),
-                   "title": f"Highlight {n:02d}"}
+                   "title": f"Highlight {n:02d}", "transcript": transcript,
+                   "categories": categories, "face_tracking": face_info,
+                   "trajectory": os.path.basename(face_path) if face_path else None}
 
     jobs = [(n, s, e) for n, (s, e) in enumerate(segs, 1)]
     with ThreadPoolExecutor(max_workers=render_workers, thread_name_prefix="clip-render") as pool:

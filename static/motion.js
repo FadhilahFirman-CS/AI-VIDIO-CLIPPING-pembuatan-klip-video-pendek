@@ -21,11 +21,6 @@
         ease: "back.out(1.25)", clearProps: "all"
       });
     });
-    document.querySelectorAll(".visual-select").forEach((select) => {
-      select.addEventListener("change", () => {
-        if (gsapApi && !reduced) gsapApi.to(select, { scale: 1.025, duration: .12, yoyo: true, repeat: 1, ease: "power2.out" });
-      });
-    });
     document.querySelectorAll(".tab, .primary, .download-all").forEach((button) => {
       button.addEventListener("pointerenter", () => { if (gsapApi && !reduced) gsapApi.to(button, { y: -2, duration: .2, ease: "power2.out" }); });
       button.addEventListener("pointerleave", () => { if (gsapApi && !reduced) gsapApi.to(button, { y: 0, duration: .25, ease: "power2.out" }); });

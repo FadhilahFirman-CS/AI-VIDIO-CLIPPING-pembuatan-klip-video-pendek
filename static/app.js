@@ -15,6 +15,61 @@ let activeJob = 0;
 let resultFormat = "landscape";
 let selectedIntensity = "balanced";
 let selectedResolution = "1080";
+let currentJob = null;
+
+$("#previewTracking")?.addEventListener("click", async () => {
+  const file = videoInput.files?.[0];
+  const selectedFormat = form.querySelector('input[name="format"]:checked')?.value;
+  const box = $("#trackingPreview");
+  box.classList.remove("hidden");
+  if (selectedFormat !== "vertical") { box.textContent = "Pilih format Vertikal 9:16 untuk mempreview trajectory portrait."; return; }
+  if (!file) { box.textContent = "Pilih video sebelum melihat preview."; return; }
+  box.textContent = "Menganalisis wajah dan trajectory crop...";
+  const data = new FormData(); data.append("video", file);
+  data.append("face_mode", form.elements.face_mode.value); data.append("face_strategy", form.elements.face_strategy.value);
+  data.append("face_index", form.elements.face_index.value);
+  try {
+    const response = await fetch("/api/face-preview", { method:"POST", body:data });
+    const result = await readJson(response);
+    if (!response.ok) throw new Error(result.error || "Preview tracking gagal.");
+    const pts = result.trajectory || [];
+    box.replaceChildren();
+    const canvas = document.createElement("canvas"); canvas.className = "trajectory-canvas"; canvas.width = 360; canvas.height = 150;
+    const ctx = canvas.getContext("2d"); ctx.fillStyle = "#0b1020"; ctx.fillRect(0,0,360,150);
+    ctx.strokeStyle = "rgba(255,255,255,.14)"; ctx.strokeRect(5,5,350,140);
+    const sw = result.info.source_width || 1, cropW = result.info.crop_width || 1;
+    ctx.fillStyle = "rgba(96,165,250,.25)"; ctx.strokeStyle = "#7dd3fc"; ctx.lineWidth = 2;
+    pts.forEach((point, i) => { const x = 5 + 350 * point[1] / sw, w = Math.max(5,350 * cropW / sw); const left=Math.max(5,Math.min(355-w,x)); ctx.fillRect(left,5,w,140); ctx.strokeRect(left,5,w,140); });
+    const summary = document.createElement("small"); summary.textContent = `${result.info.faces_detected} wajah · ${pts.length} posisi crop · preview ${result.duration.toFixed(1)} dtk${result.info.wide_group_switch ? " · grup terlalu lebar, crop beralih ke wajah dominan" : ""}${result.info.fallback ? " · fallback crop tengah" : ""}`;
+    box.append(canvas,summary);
+    const videoPreview = document.createElement("video"); videoPreview.className = "tracking-video-preview"; videoPreview.controls = true; videoPreview.src = result.preview_url;
+    box.append(videoPreview);
+  } catch (error) { box.textContent = error.message; }
+});
+
+async function loadProjects() {
+  const host = $("#projectList");
+  try {
+    const response = await fetch("/api/projects", { cache: "no-store" });
+    const projects = await readJson(response);
+    host.replaceChildren();
+    if (!projects.length) { host.innerHTML = '<p class="muted-copy">Belum ada proyek tersimpan. Hasil clipping akan muncul di sini.</p>'; return; }
+    for (const project of projects) {
+      const row = document.createElement("div"); row.className = "project-row";
+      const title = document.createElement("span"); title.textContent = `${project.favorite ? "★ " : ""}${project.title}`;
+      const actions = document.createElement("div"); actions.className = "project-actions";
+      const favorite = document.createElement("button"); favorite.textContent = project.favorite ? "★" : "☆"; favorite.title = "Favorit";
+      favorite.onclick = async () => { await fetch(`/api/projects/${project.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ favorite: !project.favorite }) }); loadProjects(); };
+      const rename = document.createElement("button"); rename.textContent = "Ganti nama";
+      rename.onclick = async () => { const value = prompt("Nama proyek", project.title); if (value?.trim()) { await fetch(`/api/projects/${project.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: value.trim() }) }); loadProjects(); } };
+      const remove = document.createElement("button"); remove.textContent = "Hapus";
+      remove.onclick = async () => { if (confirm(`Hapus proyek ${project.title} beserta file hasilnya?`)) { await fetch(`/api/projects/${project.id}`, { method: "DELETE" }); loadProjects(); } };
+      actions.append(favorite, rename, remove); row.append(title, actions); host.append(row);
+    }
+  } catch { host.innerHTML = '<p class="muted-copy">Riwayat proyek belum dapat dimuat.</p>'; }
+}
+$("#refreshProjects")?.addEventListener("click", loadProjects);
+loadProjects();
 
 function setSource(type) {
   const useUrl = type === "url";
@@ -194,6 +249,7 @@ async function pollJob(jobId, requestId) {
 }
 
 function renderResults(job) {
+  currentJob = job;
   const results = $("#results");
   results.replaceChildren();
   results.className = `results ${resultFormat}-results`;
@@ -209,6 +265,7 @@ function renderResults(job) {
   if (job.note) showNotice(job.note);
 
   job.urls.forEach((url, index) => {
+    const clipData = Array.isArray(job.clips) ? job.clips[index] || {} : {};
     const card = document.createElement("article");
     card.className = "clip-card";
     const heading = document.createElement("div");
@@ -224,18 +281,35 @@ function renderResults(job) {
     video.preload = "metadata";
     video.src = url;
     video.setAttribute("aria-label", `Pratinjau klip ${index + 1}`);
+    if (clipData.trajectory) {
+      const tracking = document.createElement("small");
+      tracking.className = "tracking-preview";
+      tracking.textContent = `Tracking ${clipData.face_tracking?.mode || "auto"} · ${clipData.face_tracking?.faces_detected || 0} wajah · crop mengikuti trajectory`;
+      card.append(heading, video, tracking);
+    }
 
+    const transcript = clipData.transcript || "";
+    const hashtags = [...new Set([...(job.options?.hashtags?.match(/#[\w]+/g) || []), ...((clipData.categories || []).slice(0, 3).map((x) => `#${x.replaceAll("_", "")}`))])];
+    const sentences = transcript.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean);
+    const hook = sentences.find((x) => /\?|ternyata|kenapa|bagaimana|jangan|penting|because|why/i.test(x)) || sentences[0] || clipData.title || "Momen pilihan dari video ini";
+    const summary = sentences.filter((x) => x !== hook).slice(0, 2).join(" ");
+    const captionBox = document.createElement("div"); captionBox.className = "clip-caption";
+    const hookInput = document.createElement("input"); hookInput.className = "text-input"; hookInput.value = hook; hookInput.setAttribute("aria-label", "Hook klip");
+    const caption = document.createElement("textarea"); caption.value = transcript ? `${hookInput.value}\n\n${summary || transcript}\n\nMenurut kamu bagaimana?\n${hashtags.join(" ")}` : `Transkrip tidak tersedia. Aktifkan Whisper untuk membuat deskripsi berdasarkan isi ucapan.\n\n${hashtags.join(" ")}`; caption.setAttribute("aria-label", "Deskripsi klip");
+    hookInput.addEventListener("input", () => { const lines = caption.value.split("\n"); lines[0] = hookInput.value; caption.value = lines.join("\n"); });
+    captionBox.append(hookInput, caption);
+    const copy = document.createElement("button"); copy.className = "small-button"; copy.textContent = "Salin caption"; copy.onclick = () => navigator.clipboard.writeText(caption.value);
     const footer = document.createElement("div");
     footer.className = "clip-footer";
     const label = document.createElement("span");
-    const metadata = job.clips?.[index];
-    label.textContent = metadata ? `${formatTime(metadata.start)} – ${formatTime(metadata.end)} · ${Math.round(metadata.duration)} dtk` : `Highlight ${String(index + 1).padStart(2, "0")}`;
+    label.textContent = clipData.start != null ? `${formatTime(clipData.start)} - ${formatTime(clipData.end)} | ${Math.round(clipData.duration)} dtk` : `Highlight ${String(index + 1).padStart(2, "0")}`;
     const download = document.createElement("a");
     download.href = url;
     download.download = `clip-${index + 1}.mp4`;
     download.textContent = "Unduh klip ↓";
-    footer.append(label, download);
-    card.append(heading, video, footer);
+    footer.append(label, download, copy);
+    if (!clipData.trajectory) card.append(heading, video);
+    card.append(captionBox, footer);
     results.append(card);
   });
 
@@ -245,6 +319,7 @@ function renderResults(job) {
   results.classList.remove("hidden");
 
   results.querySelectorAll(".clip-card").forEach(revealCard);
+  loadProjects();
 }
 
 function revealCard(card, index) {

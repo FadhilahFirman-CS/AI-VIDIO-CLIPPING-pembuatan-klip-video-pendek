@@ -28,13 +28,6 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  document.querySelectorAll<HTMLSelectElement>('.visual-select').forEach((select) => {
-    select.addEventListener('change', () => {
-      if (!motionWindow.gsap || reducedMotion) return;
-      motionWindow.gsap.to(select, { scale: 1.025, duration: 0.12, yoyo: true, repeat: 1, ease: 'power2.out' });
-    });
-  });
-
   document.querySelectorAll<HTMLElement>('.tab, .primary, .download-all').forEach((button) => {
     button.addEventListener('pointerenter', () => {
       if (motionWindow.gsap && !reducedMotion) motionWindow.gsap.to(button, { y: -2, duration: 0.2, ease: 'power2.out' });

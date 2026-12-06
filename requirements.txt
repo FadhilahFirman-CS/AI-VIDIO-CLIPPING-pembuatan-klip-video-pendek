@@ -2,3 +2,5 @@ Flask>=3.0
 numpy>=1.24
 yt-dlp>=2024.1.1
 faster-whisper>=1.0.0
+mediapipe==0.10.21
+opencv-contrib-python-headless>=4.10.0,<5
